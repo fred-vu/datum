@@ -17,6 +17,8 @@ change what an earlier one did.
   so they stay paused when bringing the databases up to date fails. The
   message then says what to do: keep datum stopped, run
   `bin/rails db:prepare` to see why, and start datum once that succeeds.
+- **Backups made at the same moment no longer stop each other**, such as the
+  nightly one and one made in the app.
 
 ## 0.5.0 (2026-12-29)
 
