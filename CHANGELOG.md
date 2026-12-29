@@ -20,6 +20,11 @@ change what an earlier one did.
 - **A table embedded in a public page reads like the table's own public page**:
   dates as "Feb 8, 2027", choices as coloured chips, checkboxes as boxes, web
   and email addresses as links, and files by name, to download.
+- **Page bodies, comments and forms' texts show only their own styles.** Of the
+  style names (`class`) in a saved or pasted text, a page now uses only the ones
+  datum writes: tables, images side by side, files and mentions. Any other is
+  left out when the text is shown; its words stay, and nothing stored is
+  changed. A text pasted from another program may look plainer than before.
 
 ## 0.5.0 (2026-12-29)
 
