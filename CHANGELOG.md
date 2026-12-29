@@ -17,6 +17,9 @@ change what an earlier one did.
   so they stay paused when bringing the databases up to date fails. The
   message then says what to do: keep datum stopped, run
   `bin/rails db:prepare` to see why, and start datum once that succeeds.
+- **A restore stopped part way can be undone.** Until it is, datum does not
+  start, and says what to run: `bin/datum restore --undo` puts back the data
+  from before the restore.
 
 ## 0.5.0 (2026-12-29)
 

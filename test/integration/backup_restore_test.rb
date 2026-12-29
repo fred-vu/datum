@@ -442,13 +442,83 @@ class BackupRestoreTest < ActiveSupport::TestCase
     # While copying in (a full disk), and at each move of the swap.
     failing(FileUtils, :cp, 1) { assert_failed_restore }
     assert_equal before, contents(@data)
-    5.times do |made| # three things go out, two come in
+    6.times do |made| # the swap is written down, three things go out, two come in
       failing(File, :rename, made) { assert_failed_restore }
       assert_equal before, contents(@data), "failing at move #{made}"
     end
 
     assert_equal 0, restore(@scratch.join("backup"), "--replace", data: @data).first
     assert_equal [ "old file", false, false ], [ @data.join("files/ab/abcd").read, @data.join("left over.txt").exist?, @data.join("restore-staging").exist? ]
+  end
+
+  # Killed right after each rename: the first writes the swap down, the last
+  # is the last thing to arrive.
+  test "a restore killed while it swaps the data is undone by --undo, and until then nothing starts, backs up or restores" do
+    make_ids
+    @data.join("files/ab").mkpath
+    @data.join("files/ab/abcd").write("old file")
+    assert_equal 0, backup(@scratch.join("backup")).first
+    @data.join("files/ab/abcd").write("newer file")
+    @data.join("left over.txt").write("x")
+    @data.join("lost+found").mkpath
+    before = contents(@data)
+
+    moves = 6
+    (1..moves).each do |made|
+      kill_restore_after(made)
+      %w[swap.json .DS_Store].each { @data.join("restore-staging", "._#{it}").write("a Mac's own") }
+      assert_unfinished
+      assert_equal 1, restore(@scratch.join("backup"), "--replace", data: @data).first, "a second restore on top of it"
+      assert_equal 1, backup(@scratch.join("half")).first
+
+      # Stopped part way itself, it is run again.
+      failing(File, :rename, 1) { restore_command("--undo") } if made > 2
+      assert_equal [ 0, "" ], restore_command("--undo").values_at(0, 2), "killed after rename #{made}"
+      FileUtils.rm_rf(@data.join("restore-staging")) # the Mac's files
+      assert_equal before, contents(@data), "killed after rename #{made}"
+    end
+
+    status, _, err = restore_command("--undo")
+    assert_equal [ 1, "datum: there is no unfinished restore in #{@data}.\n" ], [ status, err ]
+    assert_equal 0, restore(@scratch.join("backup"), "--replace", data: @data).first
+    assert_equal "old file", @data.join("files/ab/abcd").read
+  end
+
+  test "a restore killed while it fills an empty data folder is unfinished too" do
+    make_ids
+    assert_equal 0, backup(@scratch.join("backup")).first
+    FileUtils.rm_rf(@data)
+    kill_restore_after(2)
+    assert_unfinished
+    assert_equal 0, restore_command("--undo").first
+    assert_empty contents(@data)
+  end
+
+  test "a restore interrupted between a move and the next line puts that move back" do
+    make_ids
+    assert_equal 0, backup(@scratch.join("backup")).first
+    @data.join("left over.txt").write("x")
+    before = contents(@data)
+    4.times do |made|
+      calls = 0
+      real = File.method(:rename)
+      File.define_singleton_method(:rename) { |*args| real.call(*args).tap { raise Interrupt if (calls += 1) == made + 1 } }
+      begin
+        assert_raises(Interrupt) { restore(@scratch.join("backup"), "--replace", data: @data) }
+      ensure
+        File.define_singleton_method(:rename, real)
+      end
+      assert_equal before, contents(@data), "interrupted after rename #{made + 1}"
+      assert_not @data.join("restore-staging").exist?
+    end
+  end
+
+  test "a restore killed before the swap leaves nothing unfinished" do
+    make_ids
+    @data.join("restore-staging/incoming1").mkpath
+    @data.join("restore-staging/incoming1/half a copy").write("x")
+    assert_not Datum::Restore::Swap.unfinished?(@data)
+    assert_equal 0, backup(@scratch.join("backup")).first
   end
 
   RESTORED_TABLES = [
@@ -502,6 +572,33 @@ class BackupRestoreTest < ActiveSupport::TestCase
       status, _, err = restore(@scratch.join("backup"), "--replace", data: @data)
       assert_equal 1, status
       assert_match "the backup could not be restored: ", err
+    end
+
+    # In a process of its own, killed as nothing can be caught.
+    def kill_restore_after(made)
+      pid = fork do
+        calls = 0
+        real = File.method(:rename)
+        File.define_singleton_method(:rename) { |*args| real.call(*args).tap { Process.kill(:KILL, Process.pid) if (calls += 1) == made } }
+        restore(@scratch.join("backup"), "--replace", data: @data)
+        exit!(0)
+      end
+      assert_equal Signal.list["KILL"], Process.wait2(pid).last.termsig
+    end
+
+    # The real commands say what to run, and make nothing.
+    def assert_unfinished
+      held = contents(@data)
+      env = { "RAILS_ENV" => "development", "DATUM_DATA" => @data.to_s }
+      _, err, status = Bundler.with_original_env { Open3.capture3(env, RbConfig.ruby, "bin/rails", "db:prepare", chdir: Rails.root.to_s) }
+      assert_not status.success?
+      assert_equal "datum: #{Datum::Restore::Swap::UNFINISHED}.\n", err.lines.grep(/\Adatum: /).join
+      assert_equal held, contents(@data)
+    end
+
+    def restore_command(*argv)
+      out, err = StringIO.new, StringIO.new
+      [ Datum::Restore.new(argv, data: @data, stdout: out, stderr: err, environment: "production", migrate: -> { true }).run, out.string, err.string ]
     end
 
     # Runs the block with object's method failing once, after `made` calls.

@@ -231,6 +231,14 @@ datum stopped and see why with this command. Start datum once it succeeds:
 docker compose run --rm datum bin/rails db:prepare
 ```
 
+If a restore was stopped part way (a power cut, say), datum does not start and
+says so. Put back the data from before the restore, then restore again:
+
+```sh
+docker compose stop datum
+docker compose run --rm datum bin/datum restore --undo
+```
+
 **On a new computer**, or after deleting the volume, the restore needs no
 `--replace`: fetch datum and build it with `docker compose build` but do not
 start it yet, copy the `backups` folder over, run the `restore` line

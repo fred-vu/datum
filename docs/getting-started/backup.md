@@ -77,6 +77,19 @@ docker compose start datum
 in. Without it, the restore refuses to write over an install that already
 has data.
 
+### If a restore was stopped part way
+
+If the computer goes off during a restore, datum may not start, and says that
+a restore was stopped before it finished. Put back the data from before the
+restore:
+
+```sh
+docker compose stop datum
+docker compose run --rm datum bin/datum restore --undo
+```
+
+Then restore again, or start datum as it was. Your backup file is not touched.
+
 ### On a new computer
 
 1. Fetch datum and build it, but do not start it yet:
