@@ -84,13 +84,17 @@ module Datum
         remove_empty_staging(@staging)
       end
 
+      # Windows renames or removes a file that is open only when it was opened
+      # with this. Nothing elsewhere.
+      SHARED = File::SHARE_DELETE
+
       # A folder of this backup's own, locked for as long as it is there, so
       # another backup starting or ending meanwhile (clear_stale_staging)
       # leaves it alone: the lock is held before it has the name others look
       # for, and let go only once the folder is gone.
       def with_stage
         stage = make_stage
-        lock = File.open(File.join(stage, "#{LOCK}.new"), File::CREAT | File::RDWR, 0o600)
+        lock = File.open(File.join(stage, "#{LOCK}.new"), File::CREAT | File::RDWR | SHARED, 0o600)
         lock.flock(File::LOCK_EX | File::LOCK_NB)
         File.rename(lock.path, File.join(stage, LOCK))
         yield stage
@@ -132,7 +136,7 @@ module Datum
       def sweep_staging_entry(entry)
         lock_path = entry.join(LOCK)
         if lock_path.file?
-          File.open(lock_path, File::RDWR) do |lock|
+          File.open(lock_path, File::RDWR | SHARED) do |lock|
             FileUtils.rm_rf(entry) if lock.flock(File::LOCK_EX | File::LOCK_NB)
           end
         elsif entry.join("backup").exist? || (Time.now - entry.mtime) > 10
