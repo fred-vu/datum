@@ -102,12 +102,13 @@ module Datum
 
       STAGE_TRIES = 100
 
-      # Made again when another backup, ending, removed the empty folder it goes in.
+      # Made again when another backup, ending, removed the empty folder it goes in
+      # (macOS may say EINVAL).
       def make_stage
         tries = 0
         begin
           Dir.mktmpdir("datum-backup", staging)
-        rescue Errno::ENOENT
+        rescue Errno::ENOENT, Errno::EINVAL
           (tries += 1) < STAGE_TRIES ? retry : raise
         end
       end
