@@ -85,8 +85,8 @@ module Datum
       end
 
       # Windows renames or removes a file that is open only when it was opened
-      # with this. Nothing elsewhere.
-      SHARED = File::SHARE_DELETE
+      # with these (Ruby passes the second on only with the first). Nothing elsewhere.
+      SHARED = File::BINARY | File::SHARE_DELETE
 
       # A folder of this backup's own, locked for as long as it is there, so
       # another backup starting or ending meanwhile (clear_stale_staging)
