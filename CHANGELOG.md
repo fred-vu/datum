@@ -20,6 +20,10 @@ change what an earlier one did.
 - **A table embedded in a public page reads like the table's own public page**:
   dates as "Feb 8, 2027", choices as coloured chips, checkboxes as boxes, web
   and email addresses as links, and files by name, to download.
+- **A restore holds the calls of rules that call a webhook**, as it pauses
+  webhooks. Other rules go on as before. Press **Turn calls back on** on a
+  rule's page to call again, or restore with `--keep-connections` to leave
+  them on. The API and MCP show it as `calls_held` (read only).
 
 ## 0.5.0 (2026-12-29)
 
