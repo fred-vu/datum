@@ -513,6 +513,136 @@ class BackupRestoreTest < ActiveSupport::TestCase
     end
   end
 
+  test "an undo moves and deletes nothing when the record names anything but the restore's own folders and plain names" do
+    outside = @scratch.join("victim")
+    outside.join("inner").mkpath
+    outside.join("kept.txt").write("kept")
+    make_ids
+    @data.join("left over.txt").write("x")
+    assert_equal 0, backup(@scratch.join("backup")).first
+    kill_restore_after(3)
+    record = @data.join("restore-staging/swap.json")
+    good = JSON.parse(record.read)
+    @data.join("restore-staging/incoming-link").make_symlink(outside)
+    @data.join("restore-staging/other").mkpath
+    before = contents(@scratch)
+
+    changed = [ outside.to_s, "../../victim", "..", ".", "", "incoming/../../../victim", "incoming-link", "incoming-gone", "other", good["replaced"], nil, 1, [] ].map { { "incoming" => it } }
+    changed += [ outside.to_s, "../../victim", "..", "", good["incoming"], nil ].map { { "replaced" => it } }
+    names = [ [ "../outside.txt" ], [ "../victim" ], [ ".." ], [ "." ], [ "" ], [ "a/b" ], [ "a\0b" ], [ "restore-staging" ], [ "Restore-Staging" ], [ nil ], [ 1 ], "a name", nil, {} ]
+    changed += names.flat_map { |list| [ { "arriving" => list }, { "leaving" => list } ] }
+    texts = changed.map { JSON.generate(good.merge(it)) } + [ "", "[]", "null", "3", "{}", record.read[0, 20], "\xff" ]
+    texts.each do |text|
+      record.binwrite(text)
+      status, out, err = restore_command("--undo")
+      assert_equal [ 1, "" ], [ status, out ], text
+      assert_match(/\Adatum: the restore could not be undone: .+ Nothing was changed\. .+ new, empty data folder\.\n\z/, err, text)
+      assert_equal before.except("data/restore-staging/swap.json"), contents(@scratch).except("data/restore-staging/swap.json"), text
+      assert outside.join("inner").directory?, text
+    end
+
+    record.write(JSON.generate(good))
+    assert_equal 0, restore_command("--undo").first
+    assert_equal "x", @data.join("left over.txt").read
+  end
+
+  test "an undo sets aside a log SQLite left beside a database that arrived, so the old database is as it was" do
+    make_ids
+    queue = @data.join("production_queue.sqlite3")
+    in_database(queue) { it.execute("CREATE TABLE jobs (id INTEGER)") }
+    assert_equal 0, backup(@scratch.join("backup")).first
+    before = contents(@data)
+    kill_restore_after(1 + 2 * @data.children.size) # written down, all out, all in
+    kill_in_child do
+      database = SQLite3::Database.new(queue.to_s)
+      database.execute("PRAGMA journal_mode = WAL")
+      database.execute("DROP TABLE jobs")
+    end
+    assert @data.join("production_queue.sqlite3-wal").size.positive?
+
+    status, out, err = restore_command("--undo")
+    assert_equal [ 0, "" ], [ status, err ]
+    aside = @data.glob("restore-staging/set-aside*").sole
+    assert_includes out, "#{aside}: production_queue.sqlite3-shm, production_queue.sqlite3-wal."
+    assert_equal before, contents(@data).reject { |name, _| name.start_with?("restore-staging/") }
+    assert_equal [ "jobs" ], in_database(queue) { it.execute("SELECT name FROM sqlite_schema").flatten }
+  end
+
+  test "an undo keeps the log of an old database that had not moved yet" do
+    make_ids
+    queue = @data.join("production_queue.sqlite3")
+    in_database(queue) { it.execute("CREATE TABLE jobs (id INTEGER)") }
+    assert_equal 0, backup(@scratch.join("backup")).first
+    kill_restore_after(1)
+    kill_in_child do
+      database = SQLite3::Database.new(queue.to_s)
+      database.execute("PRAGMA journal_mode = WAL")
+      database.execute("CREATE TABLE later (id INTEGER)")
+    end
+
+    assert_equal 0, restore_command("--undo").first
+    assert_equal %w[jobs later], in_database(queue) { it.execute("SELECT name FROM sqlite_schema").flatten.sort }
+    assert_not @data.join("restore-staging").exist?
+  end
+
+  test "an undo sets aside what was put in the data folder since, and can be stopped and run again" do
+    make_ids
+    assert_equal 0, backup(@scratch.join("backup")).first # holds no files
+    @data.join("files/ab").mkpath
+    @data.join("files/ab/abcd").write("old file")
+    @data.join("left over.txt").write("x")
+    before = contents(@data)
+
+    (0..6).each do |stopped| # three things are set aside, three go back
+      kill_restore_after(1 + @data.children.size) # everything is out, nothing in
+      @data.join("files/cd").mkpath
+      @data.join("files/cd/cdef").write("uploaded since")
+      @data.join("production.sqlite3").write("made since")
+      @data.join("new.txt").write("new")
+
+      kill_in_child(after: stopped) { restore_command("--undo") } if stopped.positive?
+      if stopped == 1 # something is put there again between the two
+        @data.join("files").mkpath
+        @data.join("files/again").write("again")
+      end
+      status, out, err = restore_command("--undo") if Datum::Restore::Swap.unfinished?(@data)
+      assert_equal [ 0, "" ], [ status, err ], "stopped after rename #{stopped}"
+      aside = @data.glob("restore-staging/set-aside*").sole
+      assert_includes out, aside.to_s
+      held = contents(aside)
+      assert_equal [ "uploaded since", "made since", "new" ], held.values_at("files/cd/cdef", "production.sqlite3", "new.txt")
+      assert_equal "again", held.values.find { it == "again" } if stopped == 1
+      assert_equal [ aside ], @data.join("restore-staging").children
+      FileUtils.rm_rf(@data.join("restore-staging"))
+      assert_equal before, contents(@data), "stopped after rename #{stopped}"
+    end
+  end
+
+  test "an undo changes nothing when an old database is nowhere to be found" do
+    make_ids
+    assert_equal 0, backup(@scratch.join("backup")).first
+    kill_restore_after(3)
+    @data.glob("restore-staging/replaced*/production.sqlite3").sole.delete
+    before = contents(@data)
+    status, _, err = restore_command("--undo")
+    assert_equal 1, status
+    assert_match "production.sqlite3 from before the restore is missing. Nothing was changed.", err
+    assert_equal before, contents(@data)
+  end
+
+  test "an undo removes the archive a killed restore kept" do
+    make_ids
+    assert_equal 0, backup(@scratch.join("backup")).first
+    before = contents(@data)
+    kill_restore_after(2)
+    @data.join("restore-staging/datum-restore1/backup").mkpath
+    @data.join("restore-staging/datum-restore1/archive.tar").write("x")
+    @data.join("restore-staging/.DS_Store").write("a Mac's own")
+    assert_equal 0, restore_command("--undo").first
+    assert_equal before, contents(@data)
+    assert_not @data.join("restore-staging").exist?
+  end
+
   test "a restore killed before the swap leaves nothing unfinished" do
     make_ids
     @data.join("restore-staging/incoming1").mkpath
@@ -574,16 +704,28 @@ class BackupRestoreTest < ActiveSupport::TestCase
       assert_match "the backup could not be restored: ", err
     end
 
-    # In a process of its own, killed as nothing can be caught.
     def kill_restore_after(made)
+      kill_in_child(after: made) { restore(@scratch.join("backup"), "--replace", data: @data) }
+    end
+
+    # Runs the block in a process of its own, killed as nothing can be caught:
+    # right after that many renames, or once the block is done.
+    def kill_in_child(after: nil)
       pid = fork do
         calls = 0
         real = File.method(:rename)
-        File.define_singleton_method(:rename) { |*args| real.call(*args).tap { Process.kill(:KILL, Process.pid) if (calls += 1) == made } }
-        restore(@scratch.join("backup"), "--replace", data: @data)
-        exit!(0)
+        File.define_singleton_method(:rename) { |*args| real.call(*args).tap { Process.kill(:KILL, Process.pid) if (calls += 1) == after } }
+        yield
+        after ? exit!(0) : Process.kill(:KILL, Process.pid)
       end
       assert_equal Signal.list["KILL"], Process.wait2(pid).last.termsig
+    end
+
+    def in_database(path)
+      database = SQLite3::Database.new(path.to_s)
+      yield database
+    ensure
+      database&.close
     end
 
     # The real commands say what to run, and make nothing.

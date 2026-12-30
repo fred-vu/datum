@@ -89,6 +89,8 @@ docker compose run --rm datum bin/datum restore --undo
 ```
 
 Then restore again, or start datum as it was. Your backup file is not touched.
+Anything put in the data folder after the restore stopped is set aside, and the
+command says where.
 
 ### On a new computer
 

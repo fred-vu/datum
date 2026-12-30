@@ -29,7 +29,6 @@ module Datum
   # (Api::Events). Stop the app before restoring.
   # Returns the exit status.
   class Restore
-    LOST_AND_FOUND = "lost+found".freeze # a disk's own folder, not ours to move
     PAUSED_REASON = "Paused on restore. Switch it back on if this install should send to it.".freeze
     USAGE = "Usage: bin/datum restore <backup folder, or - for a tar archive on standard input> [--replace] [--keep-connections] " \
             "(--replace deletes the data already in DATUM_DATA first; --keep-connections leaves active webhooks on)\n" \
@@ -65,8 +64,8 @@ module Datum
     end
 
     private
-      # Puts back what an unfinished swap moved, then removes the copy it was
-      # bringing in; the backup it came from is untouched.
+      # Puts back what an unfinished swap moved, then removes the copies it was
+      # bringing in; the backup they came from is untouched.
       def undo_unfinished
         return fail("there is no unfinished restore in #{@data}") unless Swap.unfinished?(@data)
 
@@ -74,11 +73,20 @@ module Datum
         swap.undo
         FileUtils.rm_rf(swap.incoming)
         remove_empty_dir(swap.replaced)
-        remove_empty_dir(@data.join(STAGING))
+        clear_staging
         @stdout.puts "The data in #{@data} is as it was before the restore. Restore again, or start datum."
+        @stdout.puts swap.aside_notice if swap.aside_notice
         0
-      rescue SystemCallError, JSON::ParserError, KeyError => error
+      rescue Swap::Broken, SystemCallError => error
         fail("the restore could not be undone: #{error.message}")
+      end
+
+      # What a restore that was killed left (the archive it read, copies), and
+      # the files a Mac adds. Never what was replaced or set aside.
+      def clear_staging
+        staging = @data.join(STAGING)
+        staging.children.each { FileUtils.rm_rf(it) if it.basename.to_s.match?(/\A(incoming|datum-restore|\._|\.DS_Store\z)/) }
+        remove_empty_dir(staging)
       end
 
       NOT_AN_ARCHIVE = "standard input is not a datum backup's archive".freeze
@@ -156,7 +164,7 @@ module Datum
           @stdout.puts "Paused #{paused} active #{paused == 1 ? "webhook" : "webhooks"} (pass --keep-connections to leave them on)."
         end
         0
-      rescue SystemCallError, SQLite3::Exception => error
+      rescue Swap::Broken, SystemCallError, SQLite3::Exception => error
         fail("the backup could not be restored: #{error.message}")
       end
 
@@ -308,10 +316,12 @@ module Datum
         replaced = Pathname.new(Dir.mktmpdir("replaced", staging))
         copy(source, manifest, incoming)
         last_event = renew(database_in(incoming), last_event_in(database_in(@data)), &pause)
-        Swap.new(@data, incoming, replaced, *moves(incoming, replace)).run
+        swap = Swap.new(@data, incoming, replaced, *moves(incoming, replace))
+        swap.run
         FileUtils.rm_rf(replaced)
         last_event
       ensure
+        @stderr.puts "datum: #{swap.aside_notice}" if swap&.aside_notice
         # A swap that could not be undone needs both folders for --undo.
         FileUtils.rm_rf(incoming) if incoming && !Swap.unfinished?(@data)
         remove_empty_dir(replaced)
