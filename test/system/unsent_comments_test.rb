@@ -17,6 +17,33 @@ class UnsentCommentsTest < ApplicationSystemTestCase
     sign_in_as members(:editor)
   end
 
+  LAYOUTS.each do |layout|
+    test "the keyboard still steps between rows after commenting: #{layout}" do
+      open_middle_row layout
+      write "a new comment"
+      click_on "Comment"
+      assert_selector ".row-panel .comment__body", text: "a draft"
+      assert_selector ".row-panel .activity > .comment-form [contenteditable]:focus"
+      alt :down
+      assert_selector ".row-panel__pos", text: "3 of 3"
+      assert_no_selector ".row-panel[aria-busy]"
+
+      write "an edit"
+      within("##{comment_here}") { click_on "Save" }
+      assert_selector "##{comment_here} .comment__body", text: "First words a draft"
+      assert_selector "##{comment_here} a:focus", text: "Edit"
+      alt :up
+      assert_selector ".row-panel__pos", text: "2 of 3"
+      assert_no_selector ".row-panel[aria-busy]"
+
+      write "an edit"
+      within("##{comment_here}") { click_on "Cancel" }
+      assert_selector "##{comment_here} a:focus", text: "Edit"
+      alt :down
+      assert_selector ".row-panel__pos", text: "3 of 3"
+    end
+  end
+
   LAYOUTS.product(KINDS.to_a).each do |layout, (kind, said)|
     test "#{kind} in a row's panel asks before the panel goes on or closes: #{layout}" do
       open_middle_row layout
@@ -150,6 +177,7 @@ class UnsentCommentsTest < ApplicationSystemTestCase
     write "a new comment"
     click_on "Comment"
     assert_selector ".comment__body", text: "a draft"
+    assert_selector "#comment_form_#{@page.id} [contenteditable]:focus", text: "", exact_text: true
     assert_leaves "posted"
 
     visit page_path(@page)
@@ -158,6 +186,7 @@ class UnsentCommentsTest < ApplicationSystemTestCase
     page.driver.browser.action.send_keys(:end, " and more").perform
     within("#comment_#{@comment.id}") { click_on "Save" }
     assert_selector ".comment__body", text: "First words and more"
+    assert_selector "#comment_#{@comment.id} a:focus", text: "Edit"
     assert_leaves "saved"
 
     visit page_path(@page)

@@ -3,16 +3,59 @@
 // so its text, the cursor and undo stay too: the new list is put around it.
 const EDITED = "turbo-frame.comment:has(form.comment-form)"
 
+// A post replaces the box, a save replaces the comment. Turbo can already
+// have blurred the submit button by disabling it while the answer is on its way.
+document.addEventListener("turbo:before-stream-render", event => {
+  const stream = event.target
+  if (stream.action !== "replace") return
+  const [ target ] = stream.targetElements
+  if (!target?.matches(`form.comment-form, ${EDITED}`)) return
+  const { render } = event.detail
+  event.detail.render = async message => {
+    const lost = document.activeElement === document.body || target.contains(document.activeElement)
+    await render(message)
+    if (lost) restoreFocus(target.id)
+  }
+})
+
+// Look up the comment again: the activity list can reload as the edit closes.
+// If the member has moved on, leave the focus where they put it.
+function restoreFocus(id) {
+  const focus = () => {
+    if (document.activeElement !== document.body) return
+    const target = document.getElementById(id)
+    if (target?.matches("form.comment-form") && !target.querySelector("[role=alert]")) {
+      const editor = target.querySelector("lexxy-editor")
+      if (editor.editor) editor.querySelector("[contenteditable]")?.focus()
+      else editor.addEventListener("lexxy:initialize", focus, { once: true })
+    } else if (target?.matches("turbo-frame.comment") && !target.matches(EDITED)) {
+      target.querySelector(".comment__actions a")?.focus()
+    }
+  }
+  requestAnimationFrame(focus)
+}
+
 document.addEventListener("turbo:before-frame-render", event => {
   const list = event.target
-  if (!list.id.startsWith("activity_list_")) return
   const { render } = event.detail
+  // Cancel puts the comment back in its own frame.
+  if (list.matches(EDITED)) {
+    event.detail.render = (current, next) => {
+      const focused = current.contains(document.activeElement)
+      render(current, next)
+      if (focused) restoreFocus(current.id)
+    }
+    return
+  }
+  if (!list.id.startsWith("activity_list_")) return
   event.detail.render = (current, next) => {
+    const edit = current.querySelector(".comment__actions a:focus")?.closest("turbo-frame.comment")
     const edited = [ ...current.querySelectorAll(EDITED) ].map(comment => comment.id)
-    if (!edited.length) return render(current, next)
+    if (!edited.length) render(current, next)
     // One further down than the new list goes: the list as it is, until then.
-    if (edited.some(id => !within(next, id))) return whenEdited(list, () => list.reload())
-    around(current, next, edited)
+    else if (edited.some(id => !within(next, id))) return whenEdited(list, () => list.reload())
+    else around(current, next, edited)
+    if (edit) restoreFocus(edit.id)
   }
 })
 
